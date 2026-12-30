@@ -1,39 +1,172 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import { LayoutDashboard, Library, Sparkles, Film, Tv, Bookmark, Heart, BarChart3, CalendarDays, Settings, Plus, Pencil, Trash2, LogOut } from 'lucide-react';
+import type { User } from '@supabase/supabase-js';
+import { LayoutDashboard, Library, Sparkles, Film, Tv, Bookmark, Heart, BarChart3, CalendarDays, Settings, Plus, Pencil, Trash2, LogOut, RefreshCw } from 'lucide-react';
 import { Item, STATUSES, blank, normalise, same, day } from './store';
 import { Editor, shrink } from './Editor';
-import { useSync, serverLogin, signOut } from './sync';
+import { isSupabaseConfigured, supabase } from './supabase';
+import {
+  useSync,
+  signOut,
+  signInWithEmail,
+  signUpWithEmail,
+  resetPassword,
+  findLegacyProfiles,
+  mergeItems,
+  type Prefs,
+  type LegacyProfile,
+} from './sync';
 import './index.css';
 
 const NAV = [['Dashboard',LayoutDashboard],['My Collection',Library],['Anime',Sparkles],['Movies',Film],['TV Shows & Series',Tv],['Watchlist',Bookmark],['Favourites',Heart],['Statistics',BarChart3],['Calendar',CalendarDays],['Settings',Settings]] as const;
 const read = <T,>(k:string, d:T):T => { try { return JSON.parse(localStorage.getItem(k)!) ?? d; } catch { return d; } };
-const hash = async (s:string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))).join('.');
 
-function Login({ done }:{ done:(u:string)=>void }) {
-  const [u,setU]=useState(''), [p,setP]=useState(''), [err,setErr]=useState('');
-  async function go(e:FormEvent) { e.preventDefault(); const users = read<Record<string,string>>('cv:users',{}), name=u.trim().toLowerCase(), h=crypto.subtle ? await hash(name+p) : '';
-    if (h && users[name] && users[name]!==h) return setErr('Wrong password for this profile.');
-    try { await serverLogin(name,p); } catch(x) { if ((x as Error).message==='denied') return setErr('Wrong password for this profile.'); if (!h) return setErr('Cannot reach the sync server.'); }
-    localStorage.setItem('cv:users', JSON.stringify({...users,[name]:h})); sessionStorage.setItem('cv:me',name); done(name); }
-  return <form onSubmit={go} className="card tape max-w-sm mx-auto mt-16 p-8 grid gap-3 text-center"><div className="text-5xl" aria-hidden>🎀🎬</div><h1 className="text-4xl">CINEVERSE</h1><p>Your little film and anime journal. Sign in, or pick a new name to start one.</p>
-    <input className="field" placeholder="Name" required value={u} onChange={e=>setU(e.target.value)}/><input className="field" type="password" placeholder="Password (8+ characters for sync)" minLength={4} required value={p} onChange={e=>setP(e.target.value)}/>
-    {err && <p role="alert" className="text-rose-400">{err}</p>}<button className="btn primary justify-center">Continue</button></form>;
+function Login() {
+  const [mode, setMode] = useState<'signin'|'signup'|'reset'>('signin');
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [msg, setMsg] = useState('');
+
+  async function go(e: FormEvent) {
+    e.preventDefault();
+    setErr('');
+    setMsg('');
+    setBusy(true);
+    try {
+      if (mode === 'reset') {
+        await resetPassword(email.trim());
+        setMsg('Password reset link sent. Check your email inbox.');
+      } else if (mode === 'signup') {
+        const data = await signUpWithEmail(email.trim(), password, name);
+        if (!data.session) {
+          setMsg('Account created! Check your email to confirm and sign in.');
+        }
+      } else {
+        await signInWithEmail(email.trim(), password);
+      }
+    } catch (x) {
+      const m = (x as Error).message || 'Authentication failed.';
+      setErr(m);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="card tape max-w-sm mx-auto mt-16 p-8 grid gap-3 text-center">
+      <div className="text-5xl" aria-hidden>🎀🎬</div>
+      <h1 className="text-4xl">CINEVERSE</h1>
+      <p className="text-sm">Your little film and anime journal, synced automatically across all your devices.</p>
+
+      {!isSupabaseConfigured && (
+        <p role="alert" className="text-xs text-rose-400">
+          Supabase is not configured yet. Add <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> to your environment variables.
+        </p>
+      )}
+
+      <form onSubmit={go} className="grid gap-3 text-left">
+        {mode === 'signup' && (
+          <input
+            className="field"
+            placeholder="Your name (optional)"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            autoComplete="name"
+          />
+        )}
+        <input
+          className="field"
+          type="email"
+          placeholder="Email address"
+          required
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          autoComplete="email"
+        />
+        {mode !== 'reset' && (
+          <input
+            className="field"
+            type="password"
+            placeholder={mode === 'signup' ? 'Password (6+ characters)' : 'Password'}
+            minLength={6}
+            required
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+          />
+        )}
+
+        {err && <p role="alert" className="text-rose-400 text-sm text-center">{err}</p>}
+        {msg && <p role="status" className="accent text-sm text-center">{msg}</p>}
+
+        <button className="btn primary justify-center" disabled={busy || !isSupabaseConfigured}>
+          {busy ? 'Please wait…' : mode === 'signup' ? 'Create account' : mode === 'reset' ? 'Send reset link' : 'Sign in'}
+        </button>
+      </form>
+
+      <div className="flex justify-center gap-3 text-xs pt-1">
+        {mode === 'signin' && (
+          <>
+            <button type="button" className="accent cursor-pointer hover:underline" onClick={() => { setMode('signup'); setErr(''); setMsg(''); }}>
+              Create account
+            </button>
+            <span className="opacity-40">·</span>
+            <button type="button" className="accent cursor-pointer hover:underline" onClick={() => { setMode('reset'); setErr(''); setMsg(''); }}>
+              Forgot password?
+            </button>
+          </>
+        )}
+        {mode !== 'signin' && (
+          <button type="button" className="accent cursor-pointer hover:underline" onClick={() => { setMode('signin'); setErr(''); setMsg(''); }}>
+            Back to sign in
+          </button>
+        )}
+      </div>
+    </div>
+  );
 }
 
-function App({ user, logout }:{ user:string; logout:()=>void }) {
-  const key = `cv:data:${user}`;
+function defaultPrefs(user: User): Prefs {
+  const meta = user.user_metadata ?? {};
+  const fallbackName =
+    (typeof meta.full_name === 'string' && meta.full_name) ||
+    (typeof meta.name === 'string' && meta.name) ||
+    user.email?.split('@')[0] ||
+    'Friend';
+  const fallbackAvatar =
+    (typeof meta.avatar_url === 'string' && meta.avatar_url) ||
+    (typeof meta.picture === 'string' && meta.picture) ||
+    '';
+  return { name: fallbackName, avatar: fallbackAvatar, light: false };
+}
+
+function App({ user, logout }:{ user:User; logout:()=>void }) {
+  const key = `cv:data:${user.id}`;
   const [items,setItems] = useState<Item[]>(()=>read(key,[]));
-  const [prefs,setPrefs] = useState(()=>read(key+':prefs',{ name:user, avatar:'', light:false }));
+  const [prefs,setPrefs] = useState<Prefs>(()=>({ ...defaultPrefs(user), ...read<Partial<Prefs>>(key+':prefs',{}) }));
   const [page,setPage] = useState(()=>decodeURIComponent(location.hash.slice(1)) || 'Dashboard');
   const [edit,setEdit] = useState<Item|null>(null), [openId,setOpen] = useState(''), [note,setNote] = useState('');
   const [q,setQ]=useState(''), [type,setType]=useState('All'), [status,setStatus]=useState('All'), [sort,setSort]=useState('Recently Added');
   const [month,setMonth] = useState(day().slice(0,7));
   const [hero] = useState(Math.random);
-  useEffect(()=>{ try { localStorage.setItem(key,JSON.stringify(items)); localStorage.setItem(key+':prefs',JSON.stringify(prefs)); } catch { setNote('Browser storage is full. Export a backup and use smaller posters.'); } },[items,prefs]);
-  const sync = useSync(user, items, prefs, setItems, setPrefs);
-  useEffect(()=>{ document.documentElement.classList.toggle('night',!!(prefs as {night?:boolean}).night); },[prefs]);
-  
+  const [legacy, setLegacy] = useState<LegacyProfile[]>(() => findLegacyProfiles(user.id));
+
+  useEffect(()=>{ try { localStorage.setItem(key,JSON.stringify(items)); localStorage.setItem(key+':prefs',JSON.stringify(prefs)); } catch { setNote('Browser storage is full. Export a backup and use smaller posters.'); } },[key,items,prefs]);
+  const sync = useSync(user.id, items, prefs, setItems, setPrefs);
+  useEffect(()=>{ document.documentElement.classList.toggle('night',!!prefs.night); },[prefs]);
+
+  const importLegacy = (p: LegacyProfile) => {
+    const merged = mergeItems(items, p.items);
+    const added = merged.length - items.length;
+    setItems(merged);
+    if (p.prefs?.avatar && !prefs.avatar) setPrefs({ ...prefs, avatar: p.prefs.avatar });
+    if (typeof p.prefs?.night === 'boolean' && prefs.night === undefined) setPrefs({ ...prefs, night: p.prefs.night });
+    setNote(`Imported ${added > 0 ? added : p.items.length} titles from your local "${p.name}" profile. They will sync to your account shortly.`);
+    setLegacy((all) => all.filter((x) => x.key !== p.key));
+  };
 
   const put = (n:Item) => setItems(all => all.some(x=>x.id===n.id) ? all.map(x=>x.id===n.id?normalise(n,x):x) : [...all,normalise(n)]);
   const save = (n:Item) => { if (items.some(x=>same(x,n))) return 'This title is already in your collection.'; if (n.rating<0||n.rating>10) return 'Rating must be from 1 to 10.'; put(n); setEdit(null); return ''; };
@@ -81,18 +214,24 @@ function App({ user, logout }:{ user:string; logout:()=>void }) {
     body = <>{Stats([['Watched today',items.filter(i=>i.log.includes(day())).length],['Completed in last 7 days',done.filter(i=>i.completed>=week).length],['Movies this month',done.filter(i=>i.type==='Movie'&&i.completed.startsWith(day().slice(0,7))).length],['Day streak',streak],['Most active month',tally([...active].map(x=>x.slice(0,7))).sort((a,b)=>b[1]-a[1])[0]?.[0]??'–']])}
       <input type="month" className="field" value={month} onChange={e=>e.target.value&&setMonth(e.target.value)}/>
       <div className="grid grid-cols-7 gap-1">{Array.from({length:new Date(y,m,0).getDate()},(_,n)=>{ const k=`${month}-${String(n+1).padStart(2,'0')}`; return <div key={k} className={`card min-h-16 p-1 text-xs ${active.has(k)?'!bg-pink-200/50':''}`}>{n+1}{active.has(k)&&<span aria-hidden> 🌸</span>}{items.filter(i=>i.log.includes(k)).map(i=><button key={i.id} className="block truncate w-full accent" onClick={()=>setOpen(i.id)}>{i.title}</button>)}</div>; })}</div></>; }
-  else if (page==='Settings') body = <div className="card tape p-6 grid gap-4 max-w-lg">
-    <div className="text-center">{prefs.avatar?<img src={prefs.avatar} alt="" className="size-24 rounded-full object-cover mx-auto ring-4 ring-pink-200"/>:<div className="text-6xl" aria-hidden>🌷</div>}<h2 className="text-2xl">{prefs.name}</h2></div>
-    <label>Profile name<input className="field" value={prefs.name} onChange={e=>setPrefs({...prefs,name:e.target.value})}/></label>
-    <label>Avatar<input type="file" accept="image/*" className="field" onChange={e=>{ const f=e.target.files?.[0]; if(f) shrink(f,avatar=>setPrefs({...prefs,avatar}),setNote); }}/></label>
-    <button className="btn" onClick={()=>setPrefs({...prefs,night:!(prefs as {night?:boolean}).night} as typeof prefs)}>Use {(prefs as {night?:boolean}).night?'daydream':'night'} theme</button>
-    <button className="btn" onClick={()=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([JSON.stringify(items)],{type:'application/json'})); a.download='cineverse-backup.json'; a.click(); }}>Export data</button>
-    <label>Import backup<input type="file" accept=".json" className="field" onChange={async e=>{ const f=e.target.files?.[0]; e.target.value=''; if(!f) return;
-      try { const data=JSON.parse(await f.text()); if(!Array.isArray(data)||!data.every(x=>typeof x?.title==='string')) throw 0;
-        const out=[...items]; for (const x of data) { const n={...blank(),...x}; if(!out.some(o=>o.id===n.id||same(o,n))) out.push(n); }
-        setNote(`Imported ${out.length-items.length} new titles.`); setItems(out); } catch { setNote('That is not a CINEVERSE backup.'); } }}/></label>
-    <p className="text-sm">Sync: {sync}</p>
-    <button className="btn text-rose-400" onClick={()=>confirm('Delete every title in this profile?')&&setItems([])}>Clear all data</button></div>;
+  else if (page==='Settings') {
+    body = <div className="card tape p-6 grid gap-4 max-w-lg">
+      <div className="text-center">{prefs.avatar?<img src={prefs.avatar} alt="" className="size-24 rounded-full object-cover mx-auto ring-4 ring-pink-200"/>:<div className="text-6xl" aria-hidden>🌷</div>}<h2 className="text-2xl">{prefs.name}</h2>
+        <p className="text-sm opacity-80">{user.email}</p></div>
+      <label>Profile name<input className="field" value={prefs.name} onChange={e=>setPrefs({...prefs,name:e.target.value})}/></label>
+      <label>Avatar<input type="file" accept="image/*" className="field" onChange={e=>{ const f=e.target.files?.[0]; if(f) shrink(f,avatar=>setPrefs({...prefs,avatar}),setNote); }}/></label>
+      <button className="btn" onClick={()=>setPrefs({...prefs,night:!prefs.night})}>Use {prefs.night?'daydream':'night'} theme</button>
+      <button className="btn" onClick={()=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([JSON.stringify(items)],{type:'application/json'})); a.download='cineverse-backup.json'; a.click(); }}>Export data</button>
+      <label>Import backup<input type="file" accept=".json" className="field" onChange={async e=>{ const f=e.target.files?.[0]; e.target.value=''; if(!f) return;
+        try { const data=JSON.parse(await f.text()); if(!Array.isArray(data)||!data.every(x=>typeof x?.title==='string')) throw 0;
+          const out=[...items]; for (const x of data) { const n={...blank(),...x}; if(!out.some(o=>o.id===n.id||same(o,n))) out.push(n); }
+          setNote(`Imported ${out.length-items.length} new titles.`); setItems(out); } catch { setNote('That is not a CINEVERSE backup.'); } }}/></label>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <span>Cloud sync: {sync.syncing ? 'Syncing…' : sync.status}</span>
+        <button className="btn" disabled={sync.syncing} onClick={sync.syncNow}><RefreshCw size={14} className={sync.syncing ? 'animate-spin' : ''}/>Sync now</button>
+      </div>
+      <button className="btn text-rose-400" onClick={()=>confirm('Delete every title in this profile?')&&setItems([])}>Clear all data</button></div>;
+  }
   else {
     let list = items.filter(i => page==='Anime'?i.type==='Anime':page==='Movies'?i.type==='Movie':page==='TV Shows & Series'?series(i):page==='Watchlist'?i.status==='Plan to Watch':page==='Favourites'?i.fav:true)
       .filter(i=>(type==='All'||i.type===type)&&(status==='All'||i.status===status)&&`${i.title} ${i.alt}`.toLowerCase().includes(q.toLowerCase()));
@@ -106,8 +245,59 @@ function App({ user, logout }:{ user:string; logout:()=>void }) {
       {NAV.map(([n,I])=><button key={n} onClick={()=>nav(n)} className={`btn !border-0 !shadow-none shrink-0 whitespace-nowrap ${page===n?'primary':''}`}><I size={17}/>{n}</button>)}<button className="btn" onClick={logout}><LogOut size={17}/>Sign out</button></nav>
     <main className="flex-1 p-4 md:p-8 grid gap-6 content-start min-w-0"><header className="flex justify-between items-center gap-3">
       <div className="flex items-center gap-3">{prefs.avatar&&<img src={prefs.avatar} alt="" className="size-10 rounded-full object-cover"/>}<h2 className="text-2xl">{page}</h2></div><button className="btn primary" onClick={()=>setEdit(blank())}><Plus size={18}/>Add title</button></header>
+      {legacy.map((p) => (
+        <div key={p.key} className="card p-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+          <span>Found an earlier local profile <b>“{p.name}”</b> ({p.items.length} titles) on this browser. Import it into your cloud account?</span>
+          <div className="flex gap-2">
+            <button className="btn primary" onClick={() => importLegacy(p)}>Import</button>
+            <button className="btn" onClick={() => setLegacy((all) => all.filter((x) => x.key !== p.key))}>Dismiss</button>
+          </div>
+        </div>
+      ))}
       {note&&<button className="card p-3 text-left" onClick={()=>setNote('')}>{note} (dismiss)</button>}{body}</main>
     {edit&&<Editor item={edit} onSave={save} onClose={()=>setEdit(null)}/>}</div>;
 }
-function Root() { const [u,setU]=useState(sessionStorage.getItem('cv:me')); return u ? <App user={u} logout={()=>{signOut();sessionStorage.removeItem('cv:me');setU(null);}}/> : <Login done={setU}/>; }
+
+function Root() {
+  const [user, setUser] = useState<User | null>(null);
+  const [loading, setLoading] = useState(isSupabaseConfigured);
+
+  useEffect(() => {
+    if (!supabase) {
+      setLoading(false);
+      return;
+    }
+    let mounted = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      setUser(data.session?.user ?? null);
+      setLoading(false);
+    });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user ?? null);
+      setLoading(false);
+    });
+    return () => {
+      mounted = false;
+      listener.subscription.unsubscribe();
+    };
+  }, []);
+
+  if (loading) {
+    return (
+      <div className="card tape max-w-sm mx-auto mt-16 p-8 text-center grid gap-2">
+        <div className="text-4xl" aria-hidden>🎀🎬</div>
+        <h1 className="text-3xl">CINEVERSE</h1>
+        <p className="text-sm opacity-80">Signing you in…</p>
+      </div>
+    );
+  }
+
+  return user ? (
+    <App user={user} logout={() => { void signOut(); }} />
+  ) : (
+    <Login />
+  );
+}
+
 createRoot(document.getElementById('root')!).render(<Root/>);
