@@ -12,7 +12,7 @@ export async function search(q:string, type:Item['type']): Promise<Hit[]> {
     return data.map((a:any) => {
       const h = { title:a.title_english || a.title, year:String(a.year ?? a.aired?.prop?.from?.year ?? ''), poster:a.images?.jpg?.large_image_url ?? '' };
       return { ...h, key:String(a.mal_id), load: async () => ({ ...h, alt:a.title_japanese ?? '', overview:a.synopsis ?? '',
-        genre:a.genres.map((g:any)=>g.name).join(', '), total:a.episodes ?? 0, runtime:parseInt(a.duration) || 0 }) };
+        genre:a.genres.map((g:any)=>g.name).join(', '), total:a.episodes ?? 0, runtime:Number(/(\d+) hr/.exec(a.duration ?? '')?.[1] ?? 0)*60 + Number(/(\d+) min/.exec(a.duration ?? '')?.[1] ?? 0) }) };
     });
   }
   const kind = type === 'Movie' ? 'movie' : 'tv';

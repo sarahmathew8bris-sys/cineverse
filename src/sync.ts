@@ -6,6 +6,7 @@ export type Prefs = {
   name: string;
   avatar: string;
   light?: boolean;
+  deleted?: string[];
   night?: boolean;
 };
 
@@ -66,6 +67,11 @@ export async function signOut() {
 
 function mergeItem(local: Item, remote: Item): Item {
   const mergedLog = Array.from(new Set([...(remote.log ?? []), ...(local.log ?? [])])).sort();
+  // Newest edit wins, so a lowered episode count or removed note stays that way
+  if (local.updated || remote.updated) {
+    const newest = (local.updated ?? 0) >= (remote.updated ?? 0) ? local : remote;
+    return { ...blank(), ...newest, log: mergedLog };
+  }
   const preferLocal =
     local.current > remote.current ||
     (local.current === remote.current && mergedLog.length === (local.log?.length ?? 0));
@@ -95,6 +101,14 @@ export function mergeItems(localItems: Item[], remoteItems: Item[]): Item[] {
     }
   }
   return out;
+}
+
+function mergeBoth(local: { items: Item[]; prefs: Prefs }, items: Item[], prefs: Prefs) {
+  const deleted = [...new Set([...(prefs.deleted ?? []), ...(local.prefs.deleted ?? [])])];
+  return {
+    items: mergeItems(local.items, items).filter((i) => !deleted.includes(i.id)),
+    prefs: { ...prefs, ...local.prefs, deleted },
+  };
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -239,16 +253,14 @@ export function useSync(
           let nextPrefs: Prefs;
           let shouldPush = false;
 
-          if (hasLocalChanges && localState.items.length > 0 && meta.current.rev >= 0) {
+          if (hasLocalChanges && meta.current.rev >= 0) {
             // Both local and remote changed since last sync: merge to keep both sides' work
-            nextItems = mergeItems(localState.items, remoteItems);
-            nextPrefs = { ...remotePrefs, ...localState.prefs };
+            ({ items: nextItems, prefs: nextPrefs } = mergeBoth(localState, remoteItems, remotePrefs));
             const mergedSnapshot = JSON.stringify({ items: nextItems, prefs: nextPrefs });
             shouldPush = mergedSnapshot !== remoteSnapshot;
           } else if (isInitialPull && meta.current.rev === -1 && localState.items.length > 0) {
             // First time this device connects with an existing local cache + existing cloud row
-            nextItems = mergeItems(localState.items, remoteItems);
-            nextPrefs = { ...remotePrefs, ...localState.prefs };
+            ({ items: nextItems, prefs: nextPrefs } = mergeBoth(localState, remoteItems, remotePrefs));
             const mergedSnapshot = JSON.stringify({ items: nextItems, prefs: nextPrefs });
             shouldPush = mergedSnapshot !== remoteSnapshot;
           } else {

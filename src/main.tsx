@@ -4,7 +4,7 @@ import type { User } from '@supabase/supabase-js';
 import { LayoutDashboard, Library, Sparkles, Film, Tv, Bookmark, Heart, BarChart3, CalendarDays, Settings, Plus, Pencil, Trash2, LogOut, RefreshCw } from 'lucide-react';
 import { Item, STATUSES, blank, normalise, same, day } from './store';
 import { Editor, shrink } from './Editor';
-import { isSupabaseConfigured, supabase } from './supabase';
+import { isSupabaseConfigured, openedFromReset, supabase } from './supabase';
 import {
   useSync,
   signOut,
@@ -170,6 +170,7 @@ function App({ user, logout }:{ user:User; logout:()=>void }) {
 
   const put = (n:Item) => setItems(all => all.some(x=>x.id===n.id) ? all.map(x=>x.id===n.id?normalise(n,x):x) : [...all,normalise(n)]);
   const save = (n:Item) => { if (items.some(x=>same(x,n))) return 'This title is already in your collection.'; if (n.rating<0||n.rating>10) return 'Rating must be from 1 to 10.'; put(n); setEdit(null); return ''; };
+  const remove = (ids:string[]) => { setItems(items.filter(x=>!ids.includes(x.id))); setPrefs({...prefs, deleted:[...(prefs.deleted??[]),...ids]}); };
   const nav = (p:string) => { setPage(p); location.hash=p; setOpen(''); setQ(''); setType('All'); setStatus('All'); };
 
   const Card = (i:Item) => <article key={i.id} className="card tape poster p-2 hover:-translate-y-1 hover:rotate-1 transition">
@@ -178,7 +179,7 @@ function App({ user, logout }:{ user:User; logout:()=>void }) {
     {i.status==='Currently Watching' && i.type!=='Movie' && <div className="px-3 pb-3 text-xs">Episode {i.current} / {i.total||'?'} {i.total>0 && `(${Math.round(i.current/i.total*100)}%)`}
       <progress className="w-full accent-violet-500" value={i.current} max={i.total||1}/><button className="btn" onClick={()=>put({...i,current:i.current+1, status:i.total && i.current+1>=i.total?'Completed':i.status})}>+1 episode</button></div>}
     {page==='Watchlist' && <div className="p-3 pt-0 flex flex-wrap gap-2 text-xs"><button className="btn primary" onClick={()=>put({...i,status:'Currently Watching'})}>Start watching</button><button className="btn" onClick={()=>setEdit(i)}>Edit</button>
-      <button className="btn" onClick={()=>confirm(`Remove ${i.title}?`) && setItems(items.filter(x=>x.id!==i.id))}>Remove</button></div>}
+      <button className="btn" onClick={()=>confirm(`Remove ${i.title}?`) && remove([i.id])}>Remove</button></div>}
   </article>;
   const Grid = ({list}:{list:Item[]}) => list.length ? <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">{list.map(Card)}</div> : <p className="card p-10 text-center"><span className="block text-4xl" aria-hidden>🍿</span>Nothing here yet. Use “Add title” or change your filters.</p>;
   const Section = (t:string, list:Item[]) => <section className="grid gap-3"><h2 className="text-xl">{t}</h2><Grid list={list}/></section>;
@@ -199,7 +200,7 @@ function App({ user, logout }:{ user:User; logout:()=>void }) {
       {([['Type',open.type],['Year',open.year],['Genre',open.genre],['My rating',open.rating||'Unrated'],['Status',open.status],['Progress',`${open.current} / ${open.total||'?'}`],['Started',open.started],['Completed',open.completed],['Notes',open.notes]]).map(([l,v])=><p key={l}><b>{l}:</b> {v||'Not set'}</p>)}
       <div className="flex flex-wrap gap-2"><button className="btn" onClick={()=>setOpen('')}>Back</button><button className="btn" onClick={()=>setEdit(open)}><Pencil size={16}/>Edit</button>
         <button className="btn" onClick={()=>put({...open,fav:!open.fav})}><Heart size={16} fill={open.fav?'currentColor':'none'}/>{open.fav?'Unfavourite':'Favourite'}</button>
-        <button className="btn text-rose-400" onClick={()=>{ if (confirm(`Delete ${open.title}?`)) { setItems(items.filter(x=>x.id!==open.id)); setOpen(''); } }}><Trash2 size={16}/>Delete</button></div></div></div>;
+        <button className="btn text-rose-400" onClick={()=>{ if (confirm(`Delete ${open.title}?`)) { remove([open.id]); setOpen(''); } }}><Trash2 size={16}/>Delete</button></div></div></div>;
   else if (page==='Dashboard') { const h = items[Math.floor(hero*items.length)];
     body = <><div className="hero flex flex-col-reverse sm:flex-row items-center justify-between gap-6 p-6 sm:p-10">
       <div className="grid gap-3 justify-items-start"><p>Hi {prefs.name} ♡ {h?'tonight’s pick from your shelf':'welcome to your journal'}</p><h1 className="text-4xl sm:text-5xl">{h?.title ?? 'Add your first favourite story'}</h1>{h && <button className="btn primary" onClick={()=>setOpen(h.id)}>View details</button>}</div>
@@ -213,7 +214,7 @@ function App({ user, logout }:{ user:User; logout:()=>void }) {
   else if (page==='Calendar') { const [y,m]=month.split('-').map(Number), week=day(new Date(Date.now()-6*864e5));
     body = <>{Stats([['Watched today',items.filter(i=>i.log.includes(day())).length],['Completed in last 7 days',done.filter(i=>i.completed>=week).length],['Movies this month',done.filter(i=>i.type==='Movie'&&i.completed.startsWith(day().slice(0,7))).length],['Day streak',streak],['Most active month',tally([...active].map(x=>x.slice(0,7))).sort((a,b)=>b[1]-a[1])[0]?.[0]??'–']])}
       <input type="month" className="field" value={month} onChange={e=>e.target.value&&setMonth(e.target.value)}/>
-      <div className="grid grid-cols-7 gap-1">{Array.from({length:new Date(y,m,0).getDate()},(_,n)=>{ const k=`${month}-${String(n+1).padStart(2,'0')}`; return <div key={k} className={`card min-h-16 p-1 text-xs ${active.has(k)?'!bg-pink-200/50':''}`}>{n+1}{active.has(k)&&<span aria-hidden> 🌸</span>}{items.filter(i=>i.log.includes(k)).map(i=><button key={i.id} className="block truncate w-full accent" onClick={()=>setOpen(i.id)}>{i.title}</button>)}</div>; })}</div></>; }
+      <div className="grid grid-cols-7 gap-1">{['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(w=><b key={w} className="text-center text-xs">{w}</b>)}{Array.from({length:new Date(y,m-1,1).getDay()},(_,n)=><div key={'blank'+n}/>)}{Array.from({length:new Date(y,m,0).getDate()},(_,n)=>{ const k=`${month}-${String(n+1).padStart(2,'0')}`; return <div key={k} className={`card min-h-16 p-1 text-xs ${active.has(k)?'!bg-pink-200/50':''}`}>{n+1}{active.has(k)&&<span aria-hidden> 🌸</span>}{items.filter(i=>i.log.includes(k)).map(i=><button key={i.id} className="block truncate w-full accent" onClick={()=>setOpen(i.id)}>{i.title}</button>)}</div>; })}</div></>; }
   else if (page==='Settings') {
     body = <div className="card tape p-6 grid gap-4 max-w-lg">
       <div className="text-center">{prefs.avatar?<img src={prefs.avatar} alt="" className="size-24 rounded-full object-cover mx-auto ring-4 ring-pink-200"/>:<div className="text-6xl" aria-hidden>🌷</div>}<h2 className="text-2xl">{prefs.name}</h2>
@@ -224,13 +225,13 @@ function App({ user, logout }:{ user:User; logout:()=>void }) {
       <button className="btn" onClick={()=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([JSON.stringify(items)],{type:'application/json'})); a.download='cineverse-backup.json'; a.click(); }}>Export data</button>
       <label>Import backup<input type="file" accept=".json" className="field" onChange={async e=>{ const f=e.target.files?.[0]; e.target.value=''; if(!f) return;
         try { const data=JSON.parse(await f.text()); if(!Array.isArray(data)||!data.every(x=>typeof x?.title==='string')) throw 0;
-          const out=[...items]; for (const x of data) { const n={...blank(),...x}; if(!out.some(o=>o.id===n.id||same(o,n))) out.push(n); }
+          const out=[...items]; for (const x of data) { const n={...blank(),...x}; if(prefs.deleted?.includes(n.id)) n.id=blank().id; if(!out.some(o=>o.id===n.id||same(o,n))) out.push(n); }
           setNote(`Imported ${out.length-items.length} new titles.`); setItems(out); } catch { setNote('That is not a CINEVERSE backup.'); } }}/></label>
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
         <span>Cloud sync: {sync.syncing ? 'Syncing…' : sync.status}</span>
         <button className="btn" disabled={sync.syncing} onClick={sync.syncNow}><RefreshCw size={14} className={sync.syncing ? 'animate-spin' : ''}/>Sync now</button>
       </div>
-      <button className="btn text-rose-400" onClick={()=>confirm('Delete every title in this profile?')&&setItems([])}>Clear all data</button></div>;
+      <button className="btn text-rose-400" onClick={()=>confirm('Delete every title in this profile?')&&remove(items.map(i=>i.id))}>Clear all data</button></div>;
   }
   else {
     let list = items.filter(i => page==='Anime'?i.type==='Anime':page==='Movies'?i.type==='Movie':page==='TV Shows & Series'?series(i):page==='Watchlist'?i.status==='Plan to Watch':page==='Favourites'?i.fav:true)
@@ -258,7 +259,24 @@ function App({ user, logout }:{ user:User; logout:()=>void }) {
     {edit&&<Editor item={edit} onSave={save} onClose={()=>setEdit(null)}/>}</div>;
 }
 
+function NewPassword({ done }:{ done:()=>void }) {
+  const [password, setPassword] = useState(''), [err, setErr] = useState(''), [busy, setBusy] = useState(false);
+  async function go(e: FormEvent) {
+    e.preventDefault(); setBusy(true); setErr('');
+    const { error } = await supabase!.auth.updateUser({ password });
+    setBusy(false);
+    if (error) setErr(error.message); else { alert('Password updated.'); done(); }
+  }
+  return <form onSubmit={go} className="card tape max-w-sm mx-auto mt-16 p-8 grid gap-3 text-center">
+    <h1 className="text-3xl">Choose a new password</h1>
+    <input className="field" type="password" minLength={6} required autoComplete="new-password" placeholder="New password (6+ characters)" value={password} onChange={e=>setPassword(e.target.value)}/>
+    {err && <p role="alert" className="accent text-sm">{err}</p>}
+    <button className="btn primary justify-center" disabled={busy}>Save password</button>
+  </form>;
+}
+
 function Root() {
+  const [recovery, setRecovery] = useState(openedFromReset);
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(isSupabaseConfigured);
 
@@ -273,7 +291,8 @@ function Root() {
       setUser(data.session?.user ?? null);
       setLoading(false);
     });
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') setRecovery(true);
       setUser(session?.user ?? null);
       setLoading(false);
     });
@@ -292,6 +311,8 @@ function Root() {
       </div>
     );
   }
+
+  if (user && recovery) return <NewPassword done={() => setRecovery(false)} />;
 
   return user ? (
     <App user={user} logout={() => { void signOut(); }} />
